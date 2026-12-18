@@ -1,0 +1,153 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Morrill Stop · next PVTA buses</title>
+<meta name="description" content="Live next-bus times for the PVTA stops at Morrill Science Center and the Integrative Learning Center, UMass Amherst.">
+<meta name="theme-color" content="#000000">
+<meta name="color-scheme" content="dark">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Morrill Stop">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icon.svg">
+<style>
+  :root { --bg:#000; --panel:#0f0f11; --line:#232327; --amber:#ffb000; --dim:#8f8f96; --live:#3ddc84; --warn:#ff7a7a; }
+  * { box-sizing:border-box; }
+  html { -webkit-text-size-adjust:100%; }
+  body { margin:0; background:var(--bg); color:#eee; font-family:system-ui, -apple-system, "Segoe UI", sans-serif;
+         font-size:16px; line-height:1.35; min-height:100vh; min-height:100dvh; display:flex; flex-direction:column; }
+
+  header { position:sticky; top:0; z-index:2; display:flex; align-items:baseline; gap:.75em;
+           padding:calc(.7em + env(safe-area-inset-top)) calc(1em + env(safe-area-inset-right)) .7em calc(1em + env(safe-area-inset-left));
+           background:rgba(0,0,0,.88); backdrop-filter:blur(8px); -webkit-backdrop-filter:blur(8px); border-bottom:1px solid var(--line); }
+  header h1 { font-size:1.15em; margin:0; font-weight:650; white-space:nowrap; }
+  #status { color:var(--dim); font-size:.78em; }
+  #status.stale { color:var(--warn); }
+  #clock { margin-left:auto; font-family:ui-monospace, "SF Mono", "DejaVu Sans Mono", monospace; font-size:1.2em; color:var(--amber); white-space:nowrap; }
+
+  main { flex:1; display:grid; grid-template-columns:1fr; gap:.8em; align-content:start;
+         padding:.8em calc(.8em + env(safe-area-inset-right)) .8em calc(.8em + env(safe-area-inset-left)); }
+  .stop { background:var(--panel); border:1px solid var(--line); border-radius:12px; overflow:hidden; display:flex; flex-direction:column; }
+  .stop h2 { margin:0; padding:.6em .9em; font-size:1em; border-bottom:1px solid var(--line); display:flex; align-items:baseline; gap:.5em; flex-wrap:wrap; }
+  .stop h2 small { font-size:.78em; font-weight:400; color:var(--dim); }
+  .rows { flex:1; overflow:hidden; }
+  .row { display:grid; grid-template-columns:3em minmax(0,1fr) auto; align-items:center; gap:.7em; padding:.6em .9em; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .badge { font-family:ui-monospace, "SF Mono", monospace; font-weight:700; font-size:.95em; text-align:center; border-radius:5px; padding:.2em 0; }
+  .dest { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dest small { display:block; color:var(--dim); font-size:.78em; white-space:normal; }
+  .eta { font-family:ui-monospace, "SF Mono", "DejaVu Sans Mono", monospace; color:var(--amber); font-size:1.45em; font-weight:700;
+         text-align:right; line-height:1.1; font-variant-numeric:tabular-nums; }
+  .eta small { display:block; font-size:.45em; font-weight:400; color:var(--dim); white-space:nowrap; }
+  .eta.sched { color:#c9c9cf; }
+  .dot { display:inline-block; width:.6em; height:.6em; border-radius:50%; background:var(--live); margin-right:.3em; vertical-align:middle; }
+  .late, .early { white-space:nowrap; }
+  .late { color:#ff9b5c; }
+  .early { color:#6cc3ff; }
+  .empty, .err { padding:1em .9em; color:var(--dim); }
+  .err { color:var(--warn); }
+
+  footer { color:var(--dim); font-size:.75em; text-align:center;
+           padding:.4em 1em calc(1em + env(safe-area-inset-bottom)); }
+  footer a { color:inherit; }
+
+  /* Tablets / desktops in landscape: stops side by side */
+  @media (min-width: 760px) and (orientation: landscape), (min-width: 1000px) {
+    main { grid-template-columns:1fr 1fr; align-items:start; }
+  }
+  @media (min-width: 1000px) { body { font-size:18px; } }
+
+  /* Kiosk mode (?kiosk=1): fill the screen, no scrolling, no cursor, scale text to the display */
+  body.kiosk { height:100vh; height:100dvh; overflow:hidden; cursor:none; user-select:none; font-size:clamp(14px, 1.6vw, 34px); }
+  body.kiosk header { position:static; background:var(--bg); }
+  body.kiosk #clock { font-size:1.5em; }
+  body.kiosk main { min-height:0; align-items:stretch; align-content:stretch; }
+  body.kiosk .stop { min-height:0; }
+  body.kiosk .eta { font-size:1.5em; }
+  @media (orientation: portrait) { body.kiosk { font-size:clamp(14px, 3vw, 34px); } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Morrill Stop</h1>
+  <span id="status"></span>
+  <span id="clock"></span>
+</header>
+<main id="board"><div class="empty">Loading…</div></main>
+<footer>Unofficial · live data from <a href="https://www.pvta.com" rel="noopener">PVTA</a> · times can change</footer>
+
+<script>
+const KIOSK = new URLSearchParams(location.search).has("kiosk");
+const REFRESH_MS = 30000;            // fetch new predictions
+const MAX_ROWS = KIOSK ? 7 : 5;      // departures shown per stop
+const STALE_AFTER_S = 120;           // warn if data is older than this
+if (KIOSK) {
+  document.body.classList.add("kiosk");
+  setTimeout(() => location.reload(), 6 * 3600e3);   // keeps a long-running kiosk fresh
+}
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+const hm = d => d.toLocaleTimeString([], {hour:"numeric", minute:"2-digit"});
+let lastData = null, lastOk = 0, timer = null;
+
+// "4 min late" / "2 min early" from estimated vs scheduled time; nothing within a minute of schedule
+function devTag(d) {
+  if (d.scheduled == null) return "";
+  const secs = d.estimated - d.scheduled;
+  if (Math.abs(secs) < 60) return "";
+  const m = Math.round(secs / 60);
+  if (m >= 1)  return ` · <span class="late">${m} min late</span>`;
+  if (m <= -1) return ` · <span class="early">${-m} min early</span>`;
+  return "";
+}
+
+function render() {
+  const now = Date.now() / 1000;
+  $("clock").textContent = hm(new Date());
+  const age = lastOk ? now - lastOk : Infinity;
+  $("status").textContent = !lastOk ? "Connecting…" : age > STALE_AFTER_S ? `No update for ${Math.round(age / 60)} min` : "";
+  $("status").className = age > STALE_AFTER_S ? "stale" : "";
+  if (!lastData) return;
+  $("board").innerHTML = lastData.stops.map(s => {
+    // recompute minutes locally so the countdown moves between fetches
+    const deps = s.departures.map(d => ({...d, minutes: Math.round((d.estimated - now) / 60)}))
+                             .filter(d => d.minutes >= -1).slice(0, MAX_ROWS);
+    const rows = deps.map(d => `<div class="row">
+        <div class="badge" style="background:${esc(d.color)};color:${esc(d.textColor)}">${esc(d.route)}</div>
+        <div class="dest">${esc(d.destination || d.routeName)}<small>${esc(d.direction)}${devTag(d)}</small></div>
+        <div class="eta ${d.live ? "" : "sched"}">${d.minutes <= 0 ? "Due" : d.minutes + "m"}
+          <small>${d.live ? '<span class="dot"></span>live' : "sched"} · ${hm(new Date(d.estimated * 1000))}</small></div>
+      </div>`).join("");
+    const body = s.error && !deps.length ? `<div class="err">Can't reach PVTA right now</div>`
+               : rows || `<div class="empty">No more buses scheduled</div>`;
+    return `<section class="stop"><h2>${esc(s.name)} <small>${esc(s.side)}</small></h2><div class="rows">${body}</div></section>`;
+  }).join("");
+}
+
+async function refresh() {
+  try {
+    const r = await fetch("api.php", {cache: "no-store"});
+    const data = await r.json();
+    if (!data.stops) throw new Error(data.error || "bad response");
+    // if one stop failed this round, keep showing its last good departures
+    if (lastData) data.stops.forEach((s, i) => {
+      if (s.error && lastData.stops[i]) s.departures = lastData.stops[i].departures;
+    });
+    lastData = data; lastOk = Date.now() / 1000;
+  } catch (e) { /* keep the last good data; the status line warns when it gets old */ }
+  render();
+}
+
+// Poll only while the page is visible, so phones in a pocket don't keep fetching
+function start() { if (!timer) { refresh(); timer = setInterval(refresh, REFRESH_MS); } }
+function stop()  { clearInterval(timer); timer = null; }
+document.addEventListener("visibilitychange", () => document.hidden && !KIOSK ? stop() : start());
+start();
+setInterval(render, 5000);
+</script>
+</body>
+</html>
